@@ -21,7 +21,7 @@ import speech_recognition as sr
 DOSSIER = os.path.dirname(os.path.abspath(__file__))
 
 # --- Réglages (tu peux les changer) ---
-MODELE = "qwen3.5:4b"            # cerveau Ollama (voir "ollama list")
+MODELE = "qwen2.5:1.5b"          # cerveau Ollama (voir "ollama list")
 OLLAMA_URL = "http://localhost:11434/api/chat"
 TAILLE_WHISPER = "small"         # tiny / base / small / medium (plus gros = plus précis mais plus lent)
 VOIX = os.path.join(DOSSIER, "voix", "fr_FR-tom-medium.onnx")

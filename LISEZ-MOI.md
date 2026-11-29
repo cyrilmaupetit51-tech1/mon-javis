@@ -17,7 +17,7 @@ rien n'est envoyé sur internet. Il marche même avec le Wi-Fi coupé.
 **Étape 2 – Ollama (le cerveau)** : ollama.com → Download → installe.
 Puis dans PowerShell :
 ```
-ollama pull qwen3.5:4b
+ollama pull qwen2.5:1.5b
 ```
 
 **Étape 3 – Les pièces Python** : dans PowerShell :
@@ -43,7 +43,7 @@ Google Agenda → Paramètres → Importer/Exporter → **Exporter**.
 Dézippe, renomme le fichier en `agenda.ics` et mets-le dans le dossier `mon-javis`.
 
 ## Les réglages (en haut de `jarvis.py`)
-- `MODELE` : un autre cerveau (`qwen2.5:7b` = plus malin mais plus lent).
+- `MODELE` : `qwen2.5:1.5b` (par défaut) = rapide ; `qwen3.5:4b` ou `qwen2.5:7b` = plus malin mais bien plus lent.
 - `TAILLE_WHISPER` : `small` (par défaut) = bon compromis, `base` = plus rapide, `medium` = comprend encore mieux.
 
 ## Ce qu'il ne sait plus faire
