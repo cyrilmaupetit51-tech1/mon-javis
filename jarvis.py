@@ -27,11 +27,15 @@ DOSSIER = os.path.dirname(os.path.abspath(__file__))
 MODELE = "qwen2.5:1.5b"          # cerveau Ollama (voir "ollama list")
 OLLAMA_URL = "http://localhost:11434/api/chat"
 TAILLE_WHISPER = "small"         # tiny / base / small / medium (plus gros = plus précis mais plus lent)
+WHISPER_RAPIDE = "tiny"          # petite oreille ultra-rapide, juste pour repérer « stop » / « au revoir »
+DUREE_ORDRE_COURT = 2.5          # secondes : en dessous, on vérifie d'abord si c'est un ordre d'arrêt
 VOIX = os.path.join(DOSSIER, "voix", "fr_FR-tom-medium.onnx")
 AGENDA = os.path.join(DOSSIER, "agenda.ics")   # facultatif : ton agenda exporté
-MOTS_ARRET = ("stop", "arrete", "arretez", "arreter", "au revoir")  # sans accents
+MOTS_ARRET = ("stop", "arret", "arrete", "arretez", "arreter", "au revoir")  # sans accents
 SEARXNG_URL = "http://127.0.0.1:8888"   # le moteur de recherche local (voir lancer_searxng.py)
 NB_SOURCES = 5                          # nombre de résultats (de sites différents) lus par Jarvis
+PAUSE_FIN_PHRASE = 0.8   # secondes de silence qui marquent la fin de ta phrase (plus petit = plus réactif)
+ADIEU = "Très bien Monsieur. À bientôt."  # préparé à l'avance pour être dit tout de suite
 
 # Jarvis cherche sur internet si la question contient un de ces mots (sans accents)...
 MOTS_ACTU = ("actualite", "actu", "nouvelles", "info", "infos", "news", "aujourd hui", "hier", "ce matin",
@@ -89,20 +93,80 @@ JOURS = ("Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"
 
 historique = []
 _oreilles = None
+_oreille_rapide = None
 _bouche = None
+_sons_prets = {}   # texte → fichier .wav déjà fabriqué
+
+
+# ---------- ⏱ CHRONO ----------
+temps = {}   # durée de chaque étape de l'échange en cours, en secondes
+
+
+class chrono:
+    """with chrono("cerveau"): ...  → note combien de temps a pris l'étape."""
+    def __init__(self, etape):
+        self.etape = etape
+
+    def __enter__(self):
+        self.debut = time.perf_counter()
+
+    def __exit__(self, *_):
+        temps[self.etape] = temps.get(self.etape, 0) + time.perf_counter() - self.debut
+
+
+def resume_temps():
+    """« ⏱ parole 1.4 s · transcription 0.9 s · cerveau 2.1 s (total 4.4 s) »"""
+    if not temps:
+        return ""
+    etapes = " · ".join(f"{e} {s:.1f} s" for e, s in temps.items())
+    return f"⏱ {etapes}  (total {sum(temps.values()):.1f} s)"
+
+
+def regler_micro(micro):
+    """Réglages d'écoute communs à la console et à la fenêtre."""
+    micro.pause_threshold = PAUSE_FIN_PHRASE
+    micro.non_speaking_duration = min(0.4, PAUSE_FIN_PHRASE)
 
 
 # ---------- 🎤 OREILLES ----------
-def transcrire(audio):
-    """Transforme l'audio du micro en texte, sur le PC (pas Google)."""
-    global _oreilles
-    if _oreilles is None:
-        from faster_whisper import WhisperModel
-        _oreilles = WhisperModel(TAILLE_WHISPER, device="cpu", compute_type="int8")
+def charger_oreilles():
+    """Charge les 2 Whisper dès le démarrage (sinon la 1re phrase attend plusieurs secondes)."""
+    global _oreilles, _oreille_rapide
+    from faster_whisper import WhisperModel
+    for nom, taille in (("_oreilles", TAILLE_WHISPER), ("_oreille_rapide", WHISPER_RAPIDE)):
+        if globals()[nom] is None:
+            modele = WhisperModel(taille, device="cpu", compute_type="int8")
+            silence = np.zeros(16000, dtype=np.float32)          # préchauffage : la 1re écoute est plus lente
+            list(modele.transcribe(silence, language="fr", beam_size=1, without_timestamps=True)[0])
+            globals()[nom] = modele
+
+
+def _ecouter(modele, audio, souffle=None):
     brut = audio.get_raw_data(convert_rate=16000, convert_width=2)
     son = np.frombuffer(brut, dtype=np.int16).astype(np.float32) / 32768.0
-    morceaux, _ = _oreilles.transcribe(son, language="fr", beam_size=1, vad_filter=True)
+    morceaux, _ = modele.transcribe(son, language="fr", beam_size=1, vad_filter=True,
+                                    without_timestamps=True, condition_on_previous_text=False,
+                                    initial_prompt=souffle)
     return " ".join(m.text for m in morceaux).strip()
+
+
+def arret_rapide(audio):
+    """Phrase courte ? L'oreille rapide (0,5 s) vérifie si c'est « stop » / « au revoir »."""
+    charger_oreilles()
+    # durée enregistrée = ta phrase + l'attente de fin de phrase (PAUSE_FIN_PHRASE)
+    temps["parole"] = len(audio.frame_data) / (audio.sample_rate * audio.sample_width)
+    if temps["parole"] > DUREE_ORDRE_COURT:
+        return ""
+    with chrono("détection arrêt"):
+        phrase = _ecouter(_oreille_rapide, audio, souffle="Stop. Au revoir. Arrête.")  # aide à bien reconnaître ces mots
+    return phrase if veut_arreter(phrase) else ""
+
+
+def transcrire(audio):
+    """Transforme l'audio du micro en texte, sur le PC (pas Google)."""
+    charger_oreilles()
+    with chrono("transcription"):
+        return _ecouter(_oreilles, audio)
 
 
 def simplifier(phrase):
@@ -129,17 +193,36 @@ SCRIPT_VOIX_WINDOWS = (
 )
 
 
+def synthetiser(texte, fichier):
+    """Fabrique le fichier son avec Piper."""
+    global _bouche
+    if _bouche is None:
+        from piper import PiperVoice
+        _bouche = PiperVoice.load(VOIX)
+    with wave.open(fichier, "wb") as w:
+        _bouche.synthesize_wav(texte, w)
+
+
+def preparer(texte):
+    """Fabrique le son à l'avance : il sera joué sans attendre (ex. l'au revoir)."""
+    try:
+        fichier = os.path.join(tempfile.gettempdir(), f"jarvis_pret_{len(_sons_prets)}.wav")
+        synthetiser(texte, fichier)
+        _sons_prets[texte] = fichier
+    except Exception as e:
+        print("(Son non préparé :", e, ")")
+
+
 def parler(texte):
     """Lit le texte avec Piper (local). Secours : voix Windows (locale aussi)."""
-    global _bouche
     try:
-        if _bouche is None:
-            from piper import PiperVoice
-            _bouche = PiperVoice.load(VOIX)
-        fichier = os.path.join(tempfile.gettempdir(), "jarvis_voix.wav")
-        with wave.open(fichier, "wb") as w:
-            _bouche.synthesize_wav(texte, w)
-        winsound.PlaySound(fichier, winsound.SND_FILENAME)
+        fichier = _sons_prets.get(texte)
+        if not fichier:
+            fichier = os.path.join(tempfile.gettempdir(), "jarvis_voix.wav")
+            with chrono("voix"):
+                synthetiser(texte, fichier)
+        with chrono("lecture"):
+            winsound.PlaySound(fichier, winsound.SND_FILENAME)
     except Exception as e:
         print("(Piper indisponible :", e, "→ voix Windows)")
         subprocess.run(
@@ -291,7 +374,8 @@ def repondre(question):
     resultats = []
     if doit_chercher(question):
         try:
-            resultats = chercher(question)
+            with chrono("recherche"):
+                resultats = chercher(question)
         except Exception as e:
             print("(Recherche internet impossible :", e, ")")
 
@@ -315,14 +399,15 @@ def repondre(question):
 
     historique.append({"role": "user", "content": question})
     del historique[:-6]  # garde seulement les 6 derniers messages
-    rep = requests.post(OLLAMA_URL, timeout=180, json={
-        "model": MODELE,
-        "messages": [{"role": "system", "content": systeme}] + historique,
-        "stream": False,
-        "think": False,
-        "options": options,
-    })
-    rep.raise_for_status()
+    with chrono("cerveau"):
+        rep = requests.post(OLLAMA_URL, timeout=180, json={
+            "model": MODELE,
+            "messages": [{"role": "system", "content": systeme}] + historique,
+            "stream": False,
+            "think": False,
+            "options": options,
+        })
+        rep.raise_for_status()
     texte = rep.json()["message"]["content"].strip()
     if resultats:
         texte = raccourcir(re.sub(r"[*\[\]]", "", texte))                 # enlève ** et [ ]
@@ -349,26 +434,32 @@ def main():
     if alerte:
         print(alerte)
     micro = sr.Recognizer()
-    micro.pause_threshold = 1.5
+    regler_micro(micro)
+    print("(Chargement de Whisper...)")
+    charger_oreilles()
     parler("Bonjour Monsieur. Dites « stop » ou « au revoir » pour m'arrêter.")
+    preparer(ADIEU)
     with sr.Microphone() as source:
         micro.adjust_for_ambient_noise(source, duration=0.6)
         while True:
             print("🎤 Je vous écoute...")
             try:
-                audio = micro.listen(source, timeout=10, phrase_time_limit=20)
+                audio = micro.listen(source, timeout=10, phrase_time_limit=15)
             except sr.WaitTimeoutError:
                 continue
-            phrase = transcrire(audio)
+            temps.clear()
+            phrase = arret_rapide(audio) or transcrire(audio)
             if not phrase:
                 continue
             print("Vous :", phrase)
-            if veut_arreter(phrase):
-                parler("Très bien Monsieur. À bientôt.")
+            if veut_arreter(phrase):        # arrêt direct, sans passer par le cerveau
+                print(resume_temps())
+                parler(ADIEU)
                 break
             texte = repondre(phrase)
             print("Jarvis :", texte)
             parler(texte)
+            print(resume_temps())
 
 
 if __name__ == "__main__":

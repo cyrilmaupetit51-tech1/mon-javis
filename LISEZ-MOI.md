@@ -71,6 +71,12 @@ Dézippe, renomme le fichier en `agenda.ics` et mets-le dans le dossier `mon-jav
 ## Les réglages (en haut de `jarvis.py`)
 - `MODELE` : `qwen2.5:1.5b` (par défaut) = rapide ; `qwen3.5:4b` ou `qwen2.5:7b` = plus malin mais bien plus lent.
 - `TAILLE_WHISPER` : `small` (par défaut) = bon compromis, `base` = plus rapide, `medium` = comprend encore mieux.
+- `PAUSE_FIN_PHRASE` : secondes de silence avant que Jarvis considère ta phrase finie (0.8 par défaut).
+  Monte à 1.2 s'il te coupe la parole quand tu hésites.
+- Les phrases courtes passent d'abord par une petite oreille rapide (`WHISPER_RAPIDE = "tiny"`) :
+  « stop » / « au revoir » arrêtent Jarvis en 1 à 2 secondes, sans passer par le cerveau.
+- Après chaque réponse, Jarvis affiche le temps de chaque étape (⏱ parole, transcription, recherche,
+  cerveau, voix, lecture) pour voir ce qui ralentit.
 - `NB_SOURCES` : nombre de sites lus pour chaque recherche (5 par défaut).
 
 ## Ça ne marche pas ?

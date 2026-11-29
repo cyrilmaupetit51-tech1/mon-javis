@@ -5,7 +5,8 @@ from tkinter import scrolledtext
 
 import speech_recognition as sr
 
-from jarvis import cerveau_pret, demarrer_searxng, lire_agenda, parler, repondre, transcrire, veut_arreter
+from jarvis import (ADIEU, arret_rapide, cerveau_pret, charger_oreilles, demarrer_searxng, lire_agenda, parler, preparer,
+                    regler_micro, repondre, resume_temps, temps, transcrire, veut_arreter)
 
 FOND = "#070d17"
 
@@ -14,8 +15,7 @@ class Fenetre:
     def __init__(self):
         self.en_marche = False
         self.micro = sr.Recognizer()
-        self.micro.pause_threshold = 2.0
-        self.micro.non_speaking_duration = 1.0
+        regler_micro(self.micro)
 
         self.root = tk.Tk()
         self.root.title("J.A.R.V.I.S. — Mode local")
@@ -73,34 +73,38 @@ class Fenetre:
             if nb_ev >= 0:
                 accueil += f" {nb_ev} événements chargés depuis votre agenda."
             self.ecrire("J.A.R.V.I.S. : " + accueil)
+            self.maj_statut("[ CHARGEMENT DE L'OUÏE (Whisper)... ]")
+            charger_oreilles()
             self.maj_statut("[ CALIBRAGE DES CAPTEURS... ]")
             with sr.Microphone() as source:
                 self.micro.adjust_for_ambient_noise(source, duration=0.6)
             parler(accueil)
+            preparer(ADIEU)
             while self.en_marche:
                 self.maj_statut("[ CAPTEURS ACTIFS — À VOTRE ÉCOUTE ]")
                 with sr.Microphone() as source:
                     try:
-                        audio = self.micro.listen(source, timeout=10, phrase_time_limit=25)
+                        audio = self.micro.listen(source, timeout=10, phrase_time_limit=15)
                     except sr.WaitTimeoutError:
                         continue
                 if not self.en_marche:
                     break
+                temps.clear()
                 self.maj_statut("[ TRANSCRIPTION... ]")
-                phrase = transcrire(audio)
+                phrase = arret_rapide(audio) or transcrire(audio)
                 if not phrase:
                     continue
                 self.ecrire("Monsieur : " + phrase)
-                if veut_arreter(phrase):
-                    adieu = "Très bien Monsieur. Mise en veille des systèmes."
-                    self.ecrire("J.A.R.V.I.S. : " + adieu)
-                    parler(adieu)
+                if veut_arreter(phrase):        # arrêt direct, sans passer par le cerveau
+                    self.ecrire("J.A.R.V.I.S. : " + ADIEU + "\n" + resume_temps())
+                    parler(ADIEU)
                     break
                 self.maj_statut("[ ANALYSE EN COURS... ]")
                 texte = repondre(phrase)
                 self.ecrire("J.A.R.V.I.S. : " + texte)
                 self.maj_statut("[ TRANSMISSION VOCALE... ]")
                 parler(texte)
+                self.ecrire(resume_temps())
         except Exception as e:
             self.ecrire("[ERREUR SYSTÈME] : " + str(e))
         finally:
