@@ -87,8 +87,26 @@ CONSIGNE = (
     "Tu es J.A.R.V.I.S., l'assistant vocal de Monsieur. "
     "Vouvoie-le et appelle-le 'Monsieur', avec le ton calme et précis d'un majordome britannique. "
     "Pour les questions sur son emploi du temps, réponds à partir de l'agenda ci-dessous. "
-    "Réponds en 2 à 3 phrases courtes, en français, sans listes ni symboles, car tu es lu à voix haute."
+    "Réponds en 2 à 3 phrases courtes, en français, sans listes ni symboles, car tu es lu à voix haute. "
+    "Ne pose JAMAIS de question à Monsieur, même pour préciser sa demande : réponds directement avec "
+    "ce que tu sais ou ce que tu as trouvé. S'il manque une information, fais l'hypothèse la plus probable."
 )
+
+# ---------- Météo (Open-Météo : gratuit, open source, sans clé) ----------
+VILLE = "Paris"                  # ville utilisée quand tu ne précises pas (« quel temps fait-il ? »)
+METEO_URL = "https://api.open-meteo.com/v1/forecast"
+GEOCODAGE_URL = "https://geocoding-api.open-meteo.com/v1/search"
+MOTS_METEO = ("meteo", "quel temps", "temps qu il fait", "temps fait il", "temps fera t il", "temps va t il",
+              "temps va faire", "pluie", "pleut", "pleuvoir", "pleuvra", "neige", "neiger", "neigera",
+              "temperature", "temperatures", "parapluie", "fait il chaud", "fait il froid", "fera t il chaud",
+              "fera t il froid", "orage", "orages", "previsions")
+CIEL = {0: "ciel dégagé", 1: "ciel plutôt dégagé", 2: "ciel partiellement nuageux", 3: "ciel couvert",
+        45: "brouillard", 48: "brouillard givrant", 51: "bruine légère", 53: "bruine", 55: "forte bruine",
+        56: "bruine verglaçante", 57: "bruine verglaçante", 61: "pluie faible", 63: "pluie", 65: "forte pluie",
+        66: "pluie verglaçante", 67: "pluie verglaçante", 71: "neige faible", 73: "neige", 75: "forte neige",
+        77: "grains de neige", 80: "quelques averses", 81: "averses", 82: "fortes averses",
+        85: "averses de neige", 86: "fortes averses de neige", 95: "orages", 96: "orages avec grêle",
+        99: "orages avec grêle"}
 JOURS = ("Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche")
 
 historique = []
@@ -96,6 +114,8 @@ _oreilles = None
 _oreille_rapide = None
 _bouche = None
 _sons_prets = {}   # texte → fichier .wav déjà fabriqué
+_dernier_dit = [""]   # dernière phrase prononcée par Jarvis (pour reconnaître son écho)
+PAUSE_APRES_PAROLE = 0.3   # secondes de silence après avoir parlé, le temps que le son des haut-parleurs s'éteigne
 
 
 # ---------- ⏱ CHRONO ----------
@@ -120,6 +140,27 @@ def resume_temps():
         return ""
     etapes = " · ".join(f"{e} {s:.1f} s" for e, s in temps.items())
     return f"⏱ {etapes}  (total {sum(temps.values()):.1f} s)"
+
+
+def ecouter(micro):
+    """Ouvre le micro UNIQUEMENT le temps d'écouter Monsieur, puis le referme.
+    Pendant que Jarvis parle, le micro est donc coupé : il ne s'entend pas lui-même."""
+    with sr.Microphone() as source:
+        try:
+            return micro.listen(source, timeout=10, phrase_time_limit=15)
+        except sr.WaitTimeoutError:
+            return None
+
+
+def est_un_echo(phrase):
+    """Vrai si le micro a quand même capté la fin de ce que Jarvis vient de dire (haut-parleurs forts)."""
+    mots, dits = set(simplifier(phrase)), set(simplifier(_dernier_dit[0]))
+    if len(mots) < 3:                    # « stop », « merci »... ne sont jamais pris pour un écho
+        return False
+    if len(mots & dits) / len(mots) >= 0.7:
+        print("(Écho de ma propre voix ignoré :", phrase, ")")
+        return True
+    return False
 
 
 def regler_micro(micro):
@@ -214,7 +255,9 @@ def preparer(texte):
 
 
 def parler(texte):
-    """Lit le texte avec Piper (local). Secours : voix Windows (locale aussi)."""
+    """Lit le texte avec Piper (local). Secours : voix Windows (locale aussi).
+    Le micro est fermé pendant ce temps (voir ecouter) : Jarvis ne s'entend pas parler."""
+    _dernier_dit[0] = texte
     try:
         fichier = _sons_prets.get(texte)
         if not fichier:
@@ -230,6 +273,7 @@ def parler(texte):
             env={**os.environ, "JARVIS_TEXTE": texte},
             creationflags=0x08000000, check=False,
         )
+    time.sleep(PAUSE_APRES_PAROLE)
 
 
 # ---------- 📅 AGENDA (fichier local) ----------
@@ -356,6 +400,116 @@ def raccourcir(texte, max_phrases=2):
     return " ".join(phrases)
 
 
+# ---------- 🌦 MÉTÉO (Open-Météo) ----------
+def parle_meteo(question):
+    texte = " " + " ".join(simplifier(question)) + " "
+    return any(f" {m} " in texte for m in MOTS_METEO)
+
+
+PAS_UNE_VILLE = {"jarvis", "monsieur", "meteo", "quel", "quelle", "est", "il", "demain", "aujourd", "dis",
+                 "dites", "merci", "bonjour", "va", "fera", "fait"} | {j.lower() for j in JOURS}
+LIAISONS = {"en", "sur", "de", "du", "la", "le", "les", "d", "l"}   # Aix-en-Provence, Boulogne-sur-Mer...
+
+
+def ville_demandee(question):
+    """« Quel temps fait-il à Lyon demain ? » → « Lyon » ; rien de précisé → VILLE."""
+    mots = re.findall(r"[\wÀ-ÿ'’-]+", question)
+    for i, mot in enumerate(mots[1:], 1):          # le 1er mot a toujours une majuscule : on l'ignore
+        if mot[0].isupper() and simplifier(mot)[0] not in PAS_UNE_VILLE:
+            ville = [mot]
+            for suite in mots[i + 1:]:                 # « Aix en Provence »
+                if suite[0].isupper() or suite.lower() in LIAISONS:
+                    ville.append(suite)
+                else:
+                    break
+            while ville[-1].lower() in LIAISONS:
+                ville.pop()
+            return " ".join(ville)
+    return VILLE
+
+
+def jour_demande(question):
+    """Nombre de jours à partir d'aujourd'hui : 0 = aujourd'hui, 1 = demain, ..."""
+    texte = " " + " ".join(simplifier(question)) + " "
+    if " apres demain " in texte:
+        return 2
+    if " demain " in texte:
+        return 1
+    aujourd_hui = datetime.date.today().weekday()
+    for i, jour in enumerate(JOURS):
+        if f" {jour.lower()} " in texte:
+            return (i - aujourd_hui) % 7
+    return 0
+
+
+def localiser(ville):
+    """« Lyon » → (« Lyon », latitude, longitude), en France d'abord, sinon dans le monde."""
+    for pays in ({"countryCode": "FR"}, {}):
+        rep = requests.get(GEOCODAGE_URL, timeout=8,
+                           params={"name": ville, "count": 1, "language": "fr", **pays})
+        rep.raise_for_status()
+        lieux = rep.json().get("results") or []
+        if lieux:
+            return lieux[0]["name"], lieux[0]["latitude"], lieux[0]["longitude"]
+    return None
+
+
+def degres(t):
+    t = round(t)
+    return f"moins {-t} degrés" if t < 0 else f"{t} degré" + ("s" if t > 1 else "")
+
+
+def meteo(question):
+    """Répond directement avec les données d'Open-Météo, sans passer par le cerveau."""
+    ville, jour = ville_demandee(question), jour_demande(question)
+    try:
+        lieu = localiser(ville)
+        if not lieu:
+            return f"Mes excuses Monsieur, je ne trouve pas la ville {ville}."
+        nom, lat, lon = lieu
+        rep = requests.get(METEO_URL, timeout=8, params={
+            "latitude": lat, "longitude": lon, "timezone": "auto", "forecast_days": 7,
+            "current": "temperature_2m,apparent_temperature,weather_code,wind_speed_10m",
+            "daily": "weather_code,temperature_2m_min,temperature_2m_max,precipitation_probability_max",
+        })
+        rep.raise_for_status()
+        d = rep.json()
+    except Exception as e:
+        print("(Open-Météo injoignable :", e, ")")
+        return "Mes excuses Monsieur, le service météo ne répond pas pour le moment."
+
+    jour_ = {k: v[jour] for k, v in d["daily"].items()}
+    pluie = jour_.get("precipitation_probability_max")
+    mini, maxi = round(jour_["temperature_2m_min"]), round(jour_["temperature_2m_max"])
+    fin = f"entre {'moins ' + str(-mini) if mini < 0 else mini} et {degres(maxi)}"
+    if pluie is not None:
+        fin += ", pas de pluie prévue." if pluie < 10 else f", avec {pluie} pour cent de risque de pluie."
+    else:
+        fin += "."
+    ciel = CIEL.get(jour_["weather_code"], "temps variable")
+    if jour == 0:
+        c = d["current"]
+        texte = (f"Monsieur, il fait actuellement {degres(c['temperature_2m'])} à {nom}, "
+                 f"{CIEL.get(c['weather_code'], 'temps variable')}")
+        if abs(c["apparent_temperature"] - c["temperature_2m"]) >= 3:
+            texte += f", ressenti {degres(c['apparent_temperature'])}"
+        if c["wind_speed_10m"] >= 30:
+            texte += f", avec du vent à {round(c['wind_speed_10m'])} kilomètres heure"
+        return texte + f". Aujourd'hui, {ciel}, {fin}"
+    quand = {1: "Demain", 2: "Après-demain"}.get(jour)
+    if not quand:
+        date = datetime.date.fromisoformat(jour_["time"])
+        quand = JOURS[date.weekday()]
+    return f"{quand} à {nom}, {ciel}, {fin}"
+
+
+def sans_questions(texte):
+    """Enlève les questions que le cerveau poserait quand même (« Souhaitez-vous autre chose ? »)."""
+    phrases = re.findall(r".+?(?:[.!?…]+(?=\s|$)|$)", texte.strip())
+    gardees = [p.strip() for p in phrases if p.strip() and not p.strip().endswith("?")]
+    return " ".join(gardees)
+
+
 # ---------- 🧠 CERVEAU ----------
 def cerveau_pret():
     """Vérifie qu'Ollama tourne et que le modèle est là. Renvoie un message d'erreur ou ''."""
@@ -369,6 +523,12 @@ def cerveau_pret():
 
 
 def repondre(question):
+    if parle_meteo(question):                       # météo : Open-Météo, réponse directe
+        with chrono("météo"):
+            texte = meteo(question)
+        historique.extend([{"role": "user", "content": question}, {"role": "assistant", "content": texte}])
+        del historique[:-6]
+        return texte
     now = datetime.datetime.now()
     date = f"Date actuelle : {JOURS[now.weekday()]} {now:%d/%m/%Y à %H:%M}."
     resultats = []
@@ -408,7 +568,7 @@ def repondre(question):
             "options": options,
         })
         rep.raise_for_status()
-    texte = rep.json()["message"]["content"].strip()
+    texte = sans_questions(rep.json()["message"]["content"])
     if resultats:
         texte = raccourcir(re.sub(r"[*\[\]]", "", texte))                 # enlève ** et [ ]
         cite = re.search(r"\b(selon|d'apr[eè]s|source)\b", texte, re.I)
@@ -419,7 +579,7 @@ def repondre(question):
                 texte = premier.lower() + texte[len(premier):]
             texte = f"Selon {resultats[0][0]}, {texte}"
     if not texte:
-        texte = "Mes excuses Monsieur, pourriez-vous répéter ?"
+        texte = "Mes excuses Monsieur, je n'ai pas de réponse fiable à cela."
     historique.append({"role": "assistant", "content": texte})
     return texte
 
@@ -441,25 +601,24 @@ def main():
     preparer(ADIEU)
     with sr.Microphone() as source:
         micro.adjust_for_ambient_noise(source, duration=0.6)
-        while True:
-            print("🎤 Je vous écoute...")
-            try:
-                audio = micro.listen(source, timeout=10, phrase_time_limit=15)
-            except sr.WaitTimeoutError:
-                continue
-            temps.clear()
-            phrase = arret_rapide(audio) or transcrire(audio)
-            if not phrase:
-                continue
-            print("Vous :", phrase)
-            if veut_arreter(phrase):        # arrêt direct, sans passer par le cerveau
-                print(resume_temps())
-                parler(ADIEU)
-                break
-            texte = repondre(phrase)
-            print("Jarvis :", texte)
-            parler(texte)
+    while True:
+        print("🎤 Je vous écoute...")
+        audio = ecouter(micro)
+        if audio is None:
+            continue
+        temps.clear()
+        phrase = arret_rapide(audio) or transcrire(audio)
+        if not phrase or est_un_echo(phrase):
+            continue
+        print("Vous :", phrase)
+        if veut_arreter(phrase):        # arrêt direct, sans passer par le cerveau
             print(resume_temps())
+            parler(ADIEU)
+            break
+        texte = repondre(phrase)
+        print("Jarvis :", texte)
+        parler(texte)
+        print(resume_temps())
 
 
 if __name__ == "__main__":

@@ -75,6 +75,10 @@ Dézippe, renomme le fichier en `agenda.ics` et mets-le dans le dossier `mon-jav
   Monte à 1.2 s'il te coupe la parole quand tu hésites.
 - Les phrases courtes passent d'abord par une petite oreille rapide (`WHISPER_RAPIDE = "tiny"`) :
   « stop » / « au revoir » arrêtent Jarvis en 1 à 2 secondes, sans passer par le cerveau.
+- `VILLE` : ville utilisée pour la météo quand tu n'en cites pas (Paris par défaut).
+  La météo vient d'**Open-Météo** (gratuit, open source, sans clé) : « Quel temps fait-il à Lyon demain ? ».
+- Le micro est coupé pendant que Jarvis parle : il ne s'entend plus lui-même.
+- Jarvis ne pose pas de question en retour : il répond directement avec ce qu'il a trouvé.
 - Après chaque réponse, Jarvis affiche le temps de chaque étape (⏱ parole, transcription, recherche,
   cerveau, voix, lecture) pour voir ce qui ralentit.
 - `NB_SOURCES` : nombre de sites lus pour chaque recherche (5 par défaut).

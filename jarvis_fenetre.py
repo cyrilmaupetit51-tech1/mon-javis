@@ -5,8 +5,8 @@ from tkinter import scrolledtext
 
 import speech_recognition as sr
 
-from jarvis import (ADIEU, arret_rapide, cerveau_pret, charger_oreilles, demarrer_searxng, lire_agenda, parler, preparer,
-                    regler_micro, repondre, resume_temps, temps, transcrire, veut_arreter)
+from jarvis import (ADIEU, arret_rapide, cerveau_pret, charger_oreilles, demarrer_searxng, ecouter, est_un_echo,
+                    lire_agenda, parler, preparer, regler_micro, repondre, resume_temps, temps, transcrire, veut_arreter)
 
 FOND = "#070d17"
 
@@ -82,17 +82,15 @@ class Fenetre:
             preparer(ADIEU)
             while self.en_marche:
                 self.maj_statut("[ CAPTEURS ACTIFS — À VOTRE ÉCOUTE ]")
-                with sr.Microphone() as source:
-                    try:
-                        audio = self.micro.listen(source, timeout=10, phrase_time_limit=15)
-                    except sr.WaitTimeoutError:
-                        continue
+                audio = ecouter(self.micro)     # micro ouvert seulement pendant l'écoute
+                if audio is None:
+                    continue
                 if not self.en_marche:
                     break
                 temps.clear()
                 self.maj_statut("[ TRANSCRIPTION... ]")
                 phrase = arret_rapide(audio) or transcrire(audio)
-                if not phrase:
+                if not phrase or est_un_echo(phrase):
                     continue
                 self.ecrire("Monsieur : " + phrase)
                 if veut_arreter(phrase):        # arrêt direct, sans passer par le cerveau
