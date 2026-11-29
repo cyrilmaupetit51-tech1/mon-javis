@@ -93,7 +93,7 @@ CONSIGNE = (
 )
 
 # ---------- Météo (Open-Météo : gratuit, open source, sans clé) ----------
-VILLE = "Paris"                  # ville utilisée quand tu ne précises pas (« quel temps fait-il ? »)
+VILLE = "Rueil-Malmaison"                # ville utilisée quand tu ne précises pas (« quel temps fait-il ? »)
 METEO_URL = "https://api.open-meteo.com/v1/forecast"
 GEOCODAGE_URL = "https://geocoding-api.open-meteo.com/v1/search"
 MOTS_METEO = ("meteo", "quel temps", "temps qu il fait", "temps fait il", "temps fera t il", "temps va t il",
