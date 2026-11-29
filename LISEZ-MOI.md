@@ -48,6 +48,7 @@ Jarvis télécharge ses « oreilles » (~500 Mo).
 
 ## Le lancer
 Double-clique sur **Jarvis.bat.bat** (fenêtre), ou tape `python jarvis.py` (console).
+Dans la fenêtre, Jarvis écoute dès l'ouverture ; le bouton sert à **couper** ou **relancer** l'écoute.
 Pour l'arrêter : dis **« stop »**, **« arrête »** ou **« au revoir »** (avec ou sans « Jarvis »).
 
 ## La recherche internet
