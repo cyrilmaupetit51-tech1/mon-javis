@@ -1,0 +1,7 @@
+SpeechRecognition
+PyAudio
+numpy
+requests
+icalendar
+faster-whisper
+piper-tts

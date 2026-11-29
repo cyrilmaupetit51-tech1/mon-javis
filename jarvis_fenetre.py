@@ -1,0 +1,115 @@
+﻿"""Fenêtre de Jarvis — 100 % local (voir jarvis.py pour les pièces)."""
+import threading
+import tkinter as tk
+from tkinter import scrolledtext
+
+import speech_recognition as sr
+
+from jarvis import MOT_ARRET, cerveau_pret, lire_agenda, parler, repondre, transcrire
+
+FOND = "#070d17"
+
+
+class Fenetre:
+    def __init__(self):
+        self.en_marche = False
+        self.micro = sr.Recognizer()
+        self.micro.pause_threshold = 2.0
+        self.micro.non_speaking_duration = 1.0
+
+        self.root = tk.Tk()
+        self.root.title("J.A.R.V.I.S. — Mode local")
+        self.root.geometry("540x600")
+        self.root.configure(bg=FOND)
+        tk.Label(self.root, text="J.A.R.V.I.S.", font=("Consolas", 28, "bold"), fg="#00e5ff", bg=FOND).pack(pady=(16, 0))
+        tk.Label(self.root, text="100 % LOCAL · OPEN SOURCE", font=("Consolas", 8, "bold"), fg="#ffb300", bg=FOND).pack(pady=(0, 6))
+        self.statut = tk.Label(self.root, text="[ SYSTÈMES EN VEILLE ]", font=("Consolas", 11, "bold"), fg="#80deea", bg=FOND)
+        self.statut.pack(pady=4)
+        self.zone = scrolledtext.ScrolledText(self.root, wrap="word", font=("Segoe UI", 11), bg="#0d1726", fg="#e0f7fa",
+                                              height=18, state="disabled", relief="flat", highlightthickness=1,
+                                              highlightbackground="#00acc1")
+        self.zone.pack(fill="both", expand=True, padx=16, pady=10)
+        self.bouton = tk.Button(self.root, text="INITIALISER LES SYSTÈMES", font=("Consolas", 14, "bold"), bg="#00838f",
+                                fg="white", relief="flat", command=self.basculer)
+        self.bouton.pack(fill="x", padx=16, pady=(0, 16), ipady=10)
+        self.root.protocol("WM_DELETE_WINDOW", self.fermer)
+
+    def ecrire(self, texte):
+        def f():
+            self.zone.config(state="normal")
+            self.zone.insert("end", texte + "\n\n")
+            self.zone.see("end")
+            self.zone.config(state="disabled")
+        self.root.after(0, f)
+
+    def maj_statut(self, texte):
+        self.root.after(0, lambda: self.statut.config(text=texte))
+
+    def remettre_bouton(self):
+        self.root.after(0, lambda: self.bouton.config(text="INITIALISER LES SYSTÈMES", bg="#00838f"))
+        self.maj_statut("[ SYSTÈMES EN VEILLE ]")
+
+    def basculer(self):
+        if self.en_marche:
+            self.en_marche = False
+            self.remettre_bouton()
+            return
+        erreur = cerveau_pret()
+        if erreur:
+            self.ecrire("[ALERTE] " + erreur)
+            return
+        self.en_marche = True
+        self.bouton.config(text="DÉSACTIVER J.A.R.V.I.S.", bg="#b71c1c")
+        threading.Thread(target=self.boucle, daemon=True).start()
+
+    def boucle(self):
+        try:
+            _, nb_ev = lire_agenda()
+            accueil = "Bonjour Monsieur. Systèmes locaux opérationnels."
+            if nb_ev >= 0:
+                accueil += f" {nb_ev} événements chargés depuis votre agenda."
+            self.ecrire("J.A.R.V.I.S. : " + accueil)
+            self.maj_statut("[ CALIBRAGE DES CAPTEURS... ]")
+            with sr.Microphone() as source:
+                self.micro.adjust_for_ambient_noise(source, duration=0.6)
+            parler(accueil)
+            while self.en_marche:
+                self.maj_statut("[ CAPTEURS ACTIFS — À VOTRE ÉCOUTE ]")
+                with sr.Microphone() as source:
+                    try:
+                        audio = self.micro.listen(source, timeout=10, phrase_time_limit=25)
+                    except sr.WaitTimeoutError:
+                        continue
+                if not self.en_marche:
+                    break
+                self.maj_statut("[ TRANSCRIPTION... ]")
+                phrase = transcrire(audio)
+                if not phrase:
+                    continue
+                self.ecrire("Monsieur : " + phrase)
+                if MOT_ARRET in phrase.lower().replace(",", ""):
+                    adieu = "Très bien Monsieur. Mise en veille des systèmes."
+                    self.ecrire("J.A.R.V.I.S. : " + adieu)
+                    parler(adieu)
+                    break
+                self.maj_statut("[ ANALYSE EN COURS... ]")
+                texte = repondre(phrase)
+                self.ecrire("J.A.R.V.I.S. : " + texte)
+                self.maj_statut("[ TRANSMISSION VOCALE... ]")
+                parler(texte)
+        except Exception as e:
+            self.ecrire("[ERREUR SYSTÈME] : " + str(e))
+        finally:
+            self.en_marche = False
+            self.remettre_bouton()
+
+    def fermer(self):
+        self.en_marche = False
+        self.root.destroy()
+
+    def lancer(self):
+        self.root.mainloop()
+
+
+if __name__ == "__main__":
+    Fenetre().lancer()
