@@ -31,10 +31,12 @@ WHISPER_RAPIDE = "tiny"          # petite oreille ultra-rapide, juste pour repé
 DUREE_ORDRE_COURT = 2.5          # secondes : en dessous, on vérifie d'abord si c'est un ordre d'arrêt
 VOIX = os.path.join(DOSSIER, "voix", "fr_FR-tom-medium.onnx")
 AGENDA = os.path.join(DOSSIER, "agenda.ics")   # facultatif : ton agenda exporté
-MOTS_ARRET = ("stop", "arret", "arrete", "arretez", "arreter", "au revoir")  # sans accents
+MOTS_ARRET = ("stop", "stoppe", "stope", "stoque", "stuk", "arret", "arrete", "arretez", "arreter", "au revoir")  # sans accents
 SEARXNG_URL = "http://127.0.0.1:8888"   # le moteur de recherche local (voir lancer_searxng.py)
 NB_SOURCES = 5                          # nombre de résultats (de sites différents) lus par Jarvis
-PAUSE_FIN_PHRASE = 0.8   # secondes de silence qui marquent la fin de ta phrase (plus petit = plus réactif)
+PAUSE_FIN_PHRASE = 1.2   # secondes de silence qui marquent la fin de ta phrase (plus petit = plus réactif,
+                         # mais en dessous de 1 s, une hésitation coupe la phrase en deux)
+SEUIL_VOIX_MIN = 150     # énergie minimale considérée comme de la voix (monte-le si le bruit de fond le déclenche)
 ADIEU = "Très bien Monsieur. À bientôt."  # préparé à l'avance pour être dit tout de suite
 
 # Jarvis cherche sur internet si la question contient un de ces mots (sans accents)...
@@ -46,7 +48,10 @@ MOTS_ACTU = ("actualite", "actu", "nouvelles", "info", "infos", "news", "aujourd
              "2025", "2026", "2027")
 # ... ou commence par un de ces mots (question sur un fait précis)
 DEBUTS_FAIT = ("qui", "quand", "combien", "ou est", "ou se", "quel", "quelle", "quels", "quelles",
-               "c est qui", "qu est ce que", "est ce que", "est ce qu", "pourquoi", "comment s appelle")
+               "c est qui", "qu est ce que", "comment s appelle")
+# ... mais pas si Monsieur parle de lui ou à Jarvis (« est-ce que tu m'entends ? », « quel est ton nom ? »)
+MOTS_PERSONNELS = {"tu", "te", "toi", "ton", "ta", "tes", "je", "j", "me", "mon", "ma", "mes"}
+MOTS_CALCUL = ("font", "fait combien", "fois", "divise", "multiplie", "racine carree")
 # Mots qui ne disent pas DE QUOI on parle : si la question n'a que ça (« quelles sont les infos ? »),
 # Jarvis cherche simplement « actualités du jour ».
 MOTS_VIDES = {"jarvis", "dis", "moi", "donne", "donnez", "quelles", "quelle", "quels", "quel", "sont", "est", "les",
@@ -83,14 +88,20 @@ NOMS_SOURCES = {
     "francebleu.fr": "France Bleu", "ici.fr": "ICI", "weather.com": "The Weather Channel",
 }
 
+MEMOIRE = 5   # nombre d'échanges (question + réponse) gardés en mémoire et renvoyés au cerveau
+
 CONSIGNE = (
-    "Tu es J.A.R.V.I.S., l'assistant vocal de Monsieur. "
-    "Vouvoie-le et appelle-le 'Monsieur', avec le ton calme et précis d'un majordome britannique. "
-    "Pour les questions sur son emploi du temps, réponds à partir de l'agenda ci-dessous. "
-    "Réponds en 2 à 3 phrases courtes, en français, sans listes ni symboles, car tu es lu à voix haute. "
-    "Ne pose JAMAIS de question à Monsieur, même pour préciser sa demande : réponds directement avec "
-    "ce que tu sais ou ce que tu as trouvé. S'il manque une information, fais l'hypothèse la plus probable."
+    "Tu es J.A.R.V.I.S., l'assistant vocal de ton maître, qui te parle en ce moment au micro. "
+    "Tu l'appelles « Monsieur » par politesse : ce n'est pas son prénom. "
+    "Réponds directement à son dernier message, même très court, en t'aidant de la conversation qui précède "
+    "(s'il t'a dit son prénom ou autre chose, tu t'en souviens). Ne répète pas tes réponses précédentes. "
+    "Ne dis jamais que tu n'as pas reçu de demande et ne pose jamais de question. "
+    "Vouvoie-le, ton calme de majordome britannique. "
+    "Une à trois phrases courtes en français, sans listes ni symboles : tu es lu à voix haute."
 )
+PAS_DE_DEMANDE = re.compile(r"pas (re[çc]u|eu|entendu) .{0,20}(demande|question|requ[eê]te)"
+                            r"|(aucune|pas de) (demande|question|requ[eê]te) (sp[ée]cifique|pr[ée]cise|claire|re[çc]ue)",
+                            re.I)
 
 # ---------- Météo (Open-Météo : gratuit, open source, sans clé) ----------
 VILLE = "Rueil-Malmaison"                # ville utilisée quand tu ne précises pas (« quel temps fait-il ? »)
@@ -155,9 +166,9 @@ def ecouter(micro):
 def est_un_echo(phrase):
     """Vrai si le micro a quand même capté la fin de ce que Jarvis vient de dire (haut-parleurs forts)."""
     mots, dits = set(simplifier(phrase)), set(simplifier(_dernier_dit[0]))
-    if len(mots) < 3:                    # « stop », « merci »... ne sont jamais pris pour un écho
+    if len(mots) < 5:                    # phrases courtes (« stop », « quel temps fait-il ? ») : jamais un écho
         return False
-    if len(mots & dits) / len(mots) >= 0.7:
+    if len(mots & dits) / len(mots) >= 0.85:
         print("(Écho de ma propre voix ignoré :", phrase, ")")
         return True
     return False
@@ -167,6 +178,17 @@ def regler_micro(micro):
     """Réglages d'écoute communs à la console et à la fenêtre."""
     micro.pause_threshold = PAUSE_FIN_PHRASE
     micro.non_speaking_duration = min(0.4, PAUSE_FIN_PHRASE)
+    # Seuil voix/bruit FIXE : en automatique, il dérivait (parfois sous le bruit de la pièce → Jarvis
+    # enregistrait 15 s de bruit et comprenait n'importe quoi ; parfois trop haut → « stop » ignoré).
+    micro.dynamic_energy_threshold = False
+
+
+def calibrer_micro(micro):
+    """Mesure le bruit de la pièce (1 s, ne parlez pas) et fixe le seuil voix/bruit juste au-dessus."""
+    with sr.Microphone() as source:
+        micro.adjust_for_ambient_noise(source, duration=1)
+    micro.energy_threshold = max(micro.energy_threshold, SEUIL_VOIX_MIN)
+    print(f"(Micro calibré : seuil voix {micro.energy_threshold:.0f})")
 
 
 # ---------- 🎤 OREILLES ----------
@@ -182,32 +204,60 @@ def charger_oreilles():
             globals()[nom] = modele
 
 
-def _ecouter(modele, audio, souffle=None):
+# Phrases que Whisper invente sur du bruit (il a appris sur des vidéos sous-titrées)
+HALLUCINATIONS = ("amara", "sous-titr", "sous titr", "merci d'avoir regard", "abonnez-vous", "thank you",
+                  "thanks for watching", "radio-canada", "s'il vous plaît, abonnez")
+
+
+def _ecouter(modele, audio, souffle=None, doute_max=0.5, silencieux=False):
+    """Transcrit, en jetant les morceaux où Whisper doute qu'il y ait de la parole (bruit de la pièce).
+    Renvoie None si le détecteur de voix n'a trouvé aucune parole du tout."""
     brut = audio.get_raw_data(convert_rate=16000, convert_width=2)
     son = np.frombuffer(brut, dtype=np.int16).astype(np.float32) / 32768.0
     morceaux, _ = modele.transcribe(son, language="fr", beam_size=1, vad_filter=True,
                                     without_timestamps=True, condition_on_previous_text=False,
                                     initial_prompt=souffle)
-    return " ".join(m.text for m in morceaux).strip()
+    morceaux = list(morceaux)
+    if not morceaux:
+        return None
+    gardes = []
+    for m in morceaux:
+        texte = m.text.strip()
+        if m.no_speech_prob > doute_max or m.avg_logprob < -1.0 or any(h in texte.lower() for h in HALLUCINATIONS):
+            if not silencieux:
+                print(f"(Bruit ignoré : « {texte} »)")
+            continue
+        gardes.append(texte)
+    return " ".join(gardes).strip()
 
 
-def arret_rapide(audio):
-    """Phrase courte ? L'oreille rapide (0,5 s) vérifie si c'est « stop » / « au revoir »."""
+def entendre(audio):
+    """Transforme ce que le micro a capté en phrase ('' si ce n'était que du bruit).
+
+    Son court : l'oreille rapide (0,5 s) passe d'abord. Si c'est « stop » / « au revoir », on s'arrête là ;
+    si elle n'a entendu personne parler (simple bruit), on n'appelle pas le gros Whisper (3,5 s pendant
+    lesquelles le micro serait fermé et Jarvis sourd) ; sinon le gros Whisper transcrit la phrase."""
     charger_oreilles()
     # durée enregistrée = ta phrase + l'attente de fin de phrase (PAUSE_FIN_PHRASE)
     temps["parole"] = len(audio.frame_data) / (audio.sample_rate * audio.sample_width)
-    if temps["parole"] > DUREE_ORDRE_COURT:
-        return ""
-    with chrono("détection arrêt"):
-        phrase = _ecouter(_oreille_rapide, audio, souffle="Stop. Au revoir. Arrête.")  # aide à bien reconnaître ces mots
-    return phrase if veut_arreter(phrase) else ""
+    if temps["parole"] <= DUREE_ORDRE_COURT:
+        with chrono("détection arrêt"):
+            # le souffle aide à reconnaître ces mots, mais pousse à les inventer sur du bruit : on exige donc
+            # que Whisper soit sûr d'avoir entendu quelqu'un parler (doute_max bas)
+            phrase = _ecouter(_oreille_rapide, audio, souffle="Stop. Au revoir. Arrête.", doute_max=0.3,
+                              silencieux=True)
+        if phrase is None:              # aucune parole détectée : juste du bruit
+            return ""
+        if veut_arreter(phrase):
+            return phrase
+    return transcrire(audio)
 
 
 def transcrire(audio):
     """Transforme l'audio du micro en texte, sur le PC (pas Google)."""
     charger_oreilles()
     with chrono("transcription"):
-        return _ecouter(_oreilles, audio)
+        return _ecouter(_oreilles, audio) or ""
 
 
 def simplifier(phrase):
@@ -223,7 +273,11 @@ def veut_arreter(phrase):
     if len(mots) > 5:  # une longue phrase est une vraie question, pas un ordre d'arrêt
         return False
     texte = " " + " ".join(mots) + " "
-    return any(f" {m} " in texte for m in MOTS_ARRET)
+    if any(f" {m} " in texte for m in MOTS_ARRET):
+        return True
+    # « Stop » dit seul est souvent mal entendu (« Stup », « Sto... », « Stun ») : on l'accepte s'il est seul
+    sans_jarvis = [m for m in mots if not m.startswith(("jarvi", "jervi")) and m not in ("j", "arrive")]
+    return len(sans_jarvis) == 1 and sans_jarvis[0].startswith(("sto", "stu"))
 
 
 # ---------- 🔊 BOUCHE ----------
@@ -324,9 +378,13 @@ def doit_chercher(question):
     while mots[:1] in (["jarvis"], ["dis"], ["dites"], ["moi"]):
         mots = mots[1:]                       # « Jarvis, dis-moi qui a gagné... » → « qui a gagné... »
     texte = " " + " ".join(mots) + " "
-    if any(f" {m} " in texte for m in MOTS_LOCAL):
+    if any(f" {m} " in texte for m in MOTS_LOCAL + MOTS_CALCUL):
         return False
-    return parle_actu(question) or any(texte.startswith(f" {d} ") for d in DEBUTS_FAIT)
+    if parle_actu(question):
+        return True
+    if MOTS_PERSONNELS & set(mots):                # conversation avec Jarvis, pas un fait à chercher
+        return False
+    return any(texte.startswith(f" {d} ") for d in DEBUTS_FAIT)
 
 
 def searxng_pret():
@@ -409,13 +467,15 @@ def parle_meteo(question):
 PAS_UNE_VILLE = {"jarvis", "monsieur", "meteo", "quel", "quelle", "est", "il", "demain", "aujourd", "dis",
                  "dites", "merci", "bonjour", "va", "fera", "fait"} | {j.lower() for j in JOURS}
 LIAISONS = {"en", "sur", "de", "du", "la", "le", "les", "d", "l"}   # Aix-en-Provence, Boulogne-sur-Mer...
+PREPOSITIONS = {"a", "au", "aux", "en", "pour", "sur", "vers", "dans", "de", "du"}
 
 
 def ville_demandee(question):
     """« Quel temps fait-il à Lyon demain ? » → « Lyon » ; rien de précisé → VILLE."""
     mots = re.findall(r"[\wÀ-ÿ'’-]+", question)
     for i, mot in enumerate(mots[1:], 1):          # le 1er mot a toujours une majuscule : on l'ignore
-        if mot[0].isupper() and simplifier(mot)[0] not in PAS_UNE_VILLE:
+        # (« Quel temps fait-il ? À Lyon ! » : le « À » a une majuscule mais n'est pas la ville)
+        if mot[0].isupper() and simplifier(mot)[0] not in PAS_UNE_VILLE | PREPOSITIONS:
             ville = [mot]
             for suite in mots[i + 1:]:                 # « Aix en Provence »
                 if suite[0].isupper() or suite.lower() in LIAISONS:
@@ -522,12 +582,46 @@ def cerveau_pret():
     return ""
 
 
+def memoriser(question, reponse):
+    """Garde les MEMOIRE derniers échanges : ils sont renvoyés au cerveau à chaque question."""
+    historique.extend([{"role": "user", "content": question}, {"role": "assistant", "content": reponse}])
+    del historique[:-2 * MEMOIRE]
+
+
+def demander_au_cerveau(systeme, question, options):
+    with chrono("cerveau"):
+        rep = requests.post(OLLAMA_URL, timeout=180, json={
+            "model": MODELE,
+            "messages": [{"role": "system", "content": systeme}] + historique
+                        + [{"role": "user", "content": question}],
+            "stream": False,
+            "think": False,
+            "options": options,
+        })
+        rep.raise_for_status()
+    return sans_questions(rep.json()["message"]["content"])
+
+
+PRESENCE = ("m entends tu", "m entend tu", "m entendu", "tu m entends", "tu m entend", "vous m entendez", "m entendez vous",
+            "tu es la", "es tu la", "t es la", "vous etes la", "etes vous la", "tu m ecoutes", "tu m ecoute")
+OUI_PRESENT = "Oui Monsieur, je vous entends parfaitement."
+
+
+def verifie_presence(question):
+    """« M'entends-tu ? », « Tu es là ? » (phrase courte) → Jarvis répond oui tout de suite."""
+    mots = [m for m in simplifier(question) if not m.startswith(("jarvi", "jervi")) and m not in ("est", "ce", "que")]
+    texte = " " + " ".join(mots) + " "
+    return len(mots) <= 5 and any(f" {p} " in texte for p in PRESENCE)
+
+
 def repondre(question):
+    if verifie_presence(question):                  # réponse immédiate, sans cerveau
+        memoriser(question, OUI_PRESENT)
+        return OUI_PRESENT
     if parle_meteo(question):                       # météo : Open-Météo, réponse directe
         with chrono("météo"):
             texte = meteo(question)
-        historique.extend([{"role": "user", "content": question}, {"role": "assistant", "content": texte}])
-        del historique[:-6]
+        memoriser(question, texte)
         return texte
     now = datetime.datetime.now()
     date = f"Date actuelle : {JOURS[now.weekday()]} {now:%d/%m/%Y à %H:%M}."
@@ -543,13 +637,9 @@ def repondre(question):
         lus = "\n".join(f"- Source : {s}. {t}. {x}" for s, t, x in resultats)
         systeme = (
             f"{CONSIGNE}\n{date}\n\n"
-            "Tu viens de faire une recherche sur internet. Voici les résultats, de plusieurs sources :\n"
-            f"{lus}\n\n"
-            "Réponds à la question de Monsieur UNIQUEMENT à partir de ces résultats, en 2 phrases courtes maximum, "
-            "sans longues explications. Cite la source en quelques mots, par exemple « selon Le Monde ». "
-            "Si on te demande l'actualité en général, donne les 2 titres les plus importants. "
-            "Ne dis jamais que tu n'as pas accès à internet : tu as ces résultats. "
-            "Si les résultats ne répondent pas à la question, dis-le en une phrase."
+            f"Résultats de ta recherche internet pour sa question :\n{lus}\n\n"
+            "Réponds avec ces résultats en citant la source en quelques mots (« selon Le Monde »). "
+            "Pour l'actualité en général, donne les 2 titres les plus importants."
         )
         options = {"num_predict": 130, "temperature": 0.3}
     else:
@@ -557,18 +647,13 @@ def repondre(question):
         systeme = f"{CONSIGNE}\n{date}\n\nAgenda de Monsieur :\n{agenda}"
         options = {"num_predict": 120, "temperature": 0.6}
 
-    historique.append({"role": "user", "content": question})
-    del historique[:-6]  # garde seulement les 6 derniers messages
-    with chrono("cerveau"):
-        rep = requests.post(OLLAMA_URL, timeout=180, json={
-            "model": MODELE,
-            "messages": [{"role": "system", "content": systeme}] + historique,
-            "stream": False,
-            "think": False,
-            "options": options,
-        })
-        rep.raise_for_status()
-    texte = sans_questions(rep.json()["message"]["content"])
+    texte = demander_au_cerveau(systeme, question, options)
+    if not texte or PAS_DE_DEMANDE.search(texte):  # filet de sécurité : il redemande une fois, plus fermement
+        print("(Réponse vide ou « pas de demande » écartée, nouvel essai)")
+        texte = demander_au_cerveau(systeme + f"\n\nMonsieur vient de te dire : « {question} ». Réponds-lui.",
+                                    question, {**options, "temperature": 0.2})
+        if PAS_DE_DEMANDE.search(texte):
+            texte = ""
     if resultats:
         texte = raccourcir(re.sub(r"[*\[\]]", "", texte))                 # enlève ** et [ ]
         cite = re.search(r"\b(selon|d'apr[eè]s|source)\b", texte, re.I)
@@ -580,7 +665,7 @@ def repondre(question):
             texte = f"Selon {resultats[0][0]}, {texte}"
     if not texte:
         texte = "Mes excuses Monsieur, je n'ai pas de réponse fiable à cela."
-    historique.append({"role": "assistant", "content": texte})
+    memoriser(question, texte)
     return texte
 
 
@@ -599,15 +684,14 @@ def main():
     charger_oreilles()
     parler("Bonjour Monsieur. Dites « stop » ou « au revoir » pour m'arrêter.")
     preparer(ADIEU)
-    with sr.Microphone() as source:
-        micro.adjust_for_ambient_noise(source, duration=0.6)
+    calibrer_micro(micro)
     while True:
         print("🎤 Je vous écoute...")
         audio = ecouter(micro)
         if audio is None:
             continue
         temps.clear()
-        phrase = arret_rapide(audio) or transcrire(audio)
+        phrase = entendre(audio)
         if not phrase or est_un_echo(phrase):
             continue
         print("Vous :", phrase)

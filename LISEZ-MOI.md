@@ -72,8 +72,12 @@ Dézippe, renomme le fichier en `agenda.ics` et mets-le dans le dossier `mon-jav
 ## Les réglages (en haut de `jarvis.py`)
 - `MODELE` : `qwen2.5:1.5b` (par défaut) = rapide ; `qwen3.5:4b` ou `qwen2.5:7b` = plus malin mais bien plus lent.
 - `TAILLE_WHISPER` : `small` (par défaut) = bon compromis, `base` = plus rapide, `medium` = comprend encore mieux.
-- `PAUSE_FIN_PHRASE` : secondes de silence avant que Jarvis considère ta phrase finie (0.8 par défaut).
-  Monte à 1.2 s'il te coupe la parole quand tu hésites.
+- `PAUSE_FIN_PHRASE` : secondes de silence avant que Jarvis considère ta phrase finie (1.2 par défaut).
+  En dessous de 1, une hésitation coupe ta phrase en deux.
+- Au lancement, Jarvis mesure 1 seconde le bruit de la pièce : **ne parle pas pendant « Micro calibré »**.
+  Si le bruit de fond (télé, conversation) le déclenche, monte `SEUIL_VOIX_MIN` (150 par défaut) à 300.
+- Jarvis se souvient des `MEMOIRE = 5` derniers échanges (le petit cerveau s'en sert assez bien, pas parfaitement).
+- « M'entends-tu ? » / « Tu es là ? » : réponse immédiate, sans passer par le cerveau.
 - Les phrases courtes passent d'abord par une petite oreille rapide (`WHISPER_RAPIDE = "tiny"`) :
   « stop » / « au revoir » arrêtent Jarvis en 1 à 2 secondes, sans passer par le cerveau.
 - `VILLE` : ville utilisée pour la météo quand tu n'en cites pas (Rueil-Malmaison par défaut).
