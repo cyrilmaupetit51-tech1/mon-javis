@@ -36,7 +36,7 @@ Jarvis télécharge ses « oreilles » (~500 Mo). Ensuite, plus besoin d'interne
 
 ## Le lancer
 Double-clique sur **Jarvis.bat.bat** (fenêtre), ou tape `python jarvis.py` (console).
-Pour l'arrêter : dis **« stop Jarvis »**.
+Pour l'arrêter : dis **« stop »**, **« arrête »** ou **« au revoir »** (avec ou sans « Jarvis »).
 
 ## Ton agenda (facultatif)
 Google Agenda → Paramètres → Importer/Exporter → **Exporter**.
@@ -44,7 +44,7 @@ Dézippe, renomme le fichier en `agenda.ics` et mets-le dans le dossier `mon-jav
 
 ## Les réglages (en haut de `jarvis.py`)
 - `MODELE` : un autre cerveau (`qwen2.5:7b` = plus malin mais plus lent).
-- `TAILLE_WHISPER` : `base` = plus rapide, `medium` = comprend mieux.
+- `TAILLE_WHISPER` : `small` (par défaut) = bon compromis, `base` = plus rapide, `medium` = comprend encore mieux.
 
 ## Ce qu'il ne sait plus faire
 Chercher sur internet (météo, actualité) : c'est le prix du « 100 % local ».

@@ -5,7 +5,7 @@ from tkinter import scrolledtext
 
 import speech_recognition as sr
 
-from jarvis import MOT_ARRET, cerveau_pret, lire_agenda, parler, repondre, transcrire
+from jarvis import cerveau_pret, lire_agenda, parler, repondre, transcrire, veut_arreter
 
 FOND = "#070d17"
 
@@ -87,7 +87,7 @@ class Fenetre:
                 if not phrase:
                     continue
                 self.ecrire("Monsieur : " + phrase)
-                if MOT_ARRET in phrase.lower().replace(",", ""):
+                if veut_arreter(phrase):
                     adieu = "Très bien Monsieur. Mise en veille des systèmes."
                     self.ecrire("J.A.R.V.I.S. : " + adieu)
                     parler(adieu)

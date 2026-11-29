@@ -6,6 +6,8 @@ Les 3 pièces, toutes sur ton PC :
   🔊 Bouche    : Piper (lit la réponse à voix haute)
 """
 import os
+import re
+import unicodedata
 import wave
 import tempfile
 import datetime
@@ -21,10 +23,10 @@ DOSSIER = os.path.dirname(os.path.abspath(__file__))
 # --- Réglages (tu peux les changer) ---
 MODELE = "qwen3.5:4b"            # cerveau Ollama (voir "ollama list")
 OLLAMA_URL = "http://localhost:11434/api/chat"
-TAILLE_WHISPER = "base"          # tiny / base / small / medium (plus gros = plus précis mais plus lent)
+TAILLE_WHISPER = "small"         # tiny / base / small / medium (plus gros = plus précis mais plus lent)
 VOIX = os.path.join(DOSSIER, "voix", "fr_FR-tom-medium.onnx")
 AGENDA = os.path.join(DOSSIER, "agenda.ics")   # facultatif : ton agenda exporté
-MOT_ARRET = "stop jarvis"
+MOTS_ARRET = ("stop", "arrete", "arretez", "arreter", "au revoir")  # sans accents
 
 CONSIGNE = (
     "Tu es J.A.R.V.I.S., l'assistant vocal de Monsieur. "
@@ -51,6 +53,17 @@ def transcrire(audio):
     son = np.frombuffer(brut, dtype=np.int16).astype(np.float32) / 32768.0
     morceaux, _ = _oreilles.transcribe(son, language="fr", beam_size=1, vad_filter=True)
     return " ".join(m.text for m in morceaux).strip()
+
+
+def veut_arreter(phrase):
+    """Vrai si la phrase (courte) demande d'arrêter : « stop », « arrête », « au revoir »..."""
+    texte = unicodedata.normalize("NFD", phrase.lower())
+    texte = "".join(c for c in texte if unicodedata.category(c) != "Mn")  # enlève les accents
+    mots = re.sub(r"[^a-z ]", " ", texte).split()
+    if len(mots) > 5:  # une longue phrase est une vraie question, pas un ordre d'arrêt
+        return False
+    texte = " " + " ".join(mots) + " "
+    return any(f" {m} " in texte for m in MOTS_ARRET)
 
 
 # ---------- 🔊 BOUCHE ----------
@@ -158,7 +171,7 @@ def main():
         return
     micro = sr.Recognizer()
     micro.pause_threshold = 1.5
-    parler("Bonjour Monsieur. Dites « stop Jarvis » pour m'arrêter.")
+    parler("Bonjour Monsieur. Dites « stop » ou « au revoir » pour m'arrêter.")
     with sr.Microphone() as source:
         micro.adjust_for_ambient_noise(source, duration=0.6)
         while True:
@@ -171,7 +184,7 @@ def main():
             if not phrase:
                 continue
             print("Vous :", phrase)
-            if MOT_ARRET in phrase.lower().replace(",", ""):
+            if veut_arreter(phrase):
                 parler("Très bien Monsieur. À bientôt.")
                 break
             texte = repondre(phrase)
