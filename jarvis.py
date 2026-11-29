@@ -1,9 +1,10 @@
 """Jarvis 100 % local et open source.
 
-Les 3 pièces, toutes sur ton PC :
+Les 4 pièces, toutes sur ton PC :
   🎤 Oreilles  : faster-whisper (transcrit ta voix en texte)
   🧠 Cerveau   : Ollama + modèle Qwen (réfléchit et répond)
   🔊 Bouche    : Piper (lit la réponse à voix haute)
+  🔎 Recherche : SearXNG (cherche sur plusieurs moteurs à la fois, pour l'actualité)
 """
 import os
 import re
@@ -13,6 +14,8 @@ import tempfile
 import datetime
 import winsound
 import subprocess
+import time
+from urllib.parse import urlparse
 
 import numpy as np
 import requests
@@ -27,12 +30,59 @@ TAILLE_WHISPER = "small"         # tiny / base / small / medium (plus gros = plu
 VOIX = os.path.join(DOSSIER, "voix", "fr_FR-tom-medium.onnx")
 AGENDA = os.path.join(DOSSIER, "agenda.ics")   # facultatif : ton agenda exporté
 MOTS_ARRET = ("stop", "arrete", "arretez", "arreter", "au revoir")  # sans accents
+SEARXNG_URL = "http://127.0.0.1:8888"   # le moteur de recherche local (voir lancer_searxng.py)
+NB_SOURCES = 5                          # nombre de résultats (de sites différents) lus par Jarvis
+
+# Jarvis cherche sur internet si la question contient un de ces mots (sans accents)...
+MOTS_ACTU = ("actualite", "actu", "nouvelles", "info", "infos", "news", "aujourd hui", "hier", "ce matin",
+             "ce soir", "cette semaine", "en ce moment", "recemment", "dernier", "derniere", "derniers",
+             "dernieres", "nouveau", "nouvelle", "score", "match", "resultat", "resultats", "election",
+             "elections", "meteo", "temps qu il fait", "prix", "cours", "bourse", "sortie", "sorti", "mort",
+             "decede", "gagne", "vainqueur", "president", "ministre", "cherche", "recherche", "internet",
+             "2025", "2026", "2027")
+# ... ou commence par un de ces mots (question sur un fait précis)
+DEBUTS_FAIT = ("qui", "quand", "combien", "ou est", "ou se", "quel", "quelle", "quels", "quelles",
+               "c est qui", "qu est ce que", "est ce que", "est ce qu", "pourquoi", "comment s appelle")
+# Mots qui ne disent pas DE QUOI on parle : si la question n'a que ça (« quelles sont les infos ? »),
+# Jarvis cherche simplement « actualités du jour ».
+MOTS_VIDES = {"jarvis", "dis", "moi", "donne", "donnez", "quelles", "quelle", "quels", "quel", "sont", "est", "les",
+              "le", "la", "l", "des", "de", "du", "d", "un", "une", "ce", "qu", "que", "quoi", "il", "y", "a", "se",
+              "passe", "t", "s", "on", "en", "aujourd", "hui", "actualite", "actualites", "actu", "actus", "info",
+              "infos", "information", "informations", "nouvelles", "news", "jour", "principales", "grandes",
+              "dernieres", "ce", "matin", "soir", "moment", "monde", "france", "titres", "resume", "me", "nous",
+              "c", "quoi", "neuf", "vous", "pouvez", "peux", "tu", "s il", "plait", "merci", "et"}
+# ... sauf si elle parle de l'agenda, de l'heure ou de Jarvis lui-même.
+MOTS_LOCAL = ("agenda", "rendez vous", "emploi du temps", "planning", "reunion", "quelle heure",
+              "quel jour", "quelle date", "on est quel", "tu t appelles", "qui es tu", "qui etes vous",
+              "comment vas tu", "comment allez vous", "ca va")
+
+# Pour dire « selon Le Monde » plutôt que « selon lemonde.fr »
+NOMS_SOURCES = {
+    "lemonde.fr": "Le Monde", "lefigaro.fr": "Le Figaro", "liberation.fr": "Libération",
+    "francetvinfo.fr": "France Info", "franceinfo.fr": "France Info", "bfmtv.com": "BFM TV",
+    "ouest-france.fr": "Ouest-France", "20minutes.fr": "20 Minutes", "lexpress.fr": "L'Express",
+    "leparisien.fr": "Le Parisien", "lepoint.fr": "Le Point", "nouvelobs.com": "L'Obs",
+    "huffingtonpost.fr": "le HuffPost", "tf1info.fr": "TF1 Info", "lci.fr": "LCI", "rfi.fr": "RFI",
+    "france24.com": "France 24", "radiofrance.fr": "Radio France", "europe1.fr": "Europe 1",
+    "rtl.fr": "RTL", "lesechos.fr": "Les Échos", "latribune.fr": "La Tribune", "lequipe.fr": "L'Équipe",
+    "mediapart.fr": "Mediapart", "ladepeche.fr": "La Dépêche", "sudouest.fr": "Sud Ouest",
+    "lavoixdunord.fr": "La Voix du Nord", "midilibre.fr": "Midi Libre", "rmcsport.bfmtv.com": "RMC Sport",
+    "meteofrance.com": "Météo-France", "lachainemeteo.com": "La Chaîne Météo",
+    "wikipedia.org": "Wikipédia", "wikidata.org": "Wikidata", "service-public.fr": "Service-Public",
+    "gouvernement.fr": "le Gouvernement", "insee.fr": "l'Insee", "reuters.com": "Reuters",
+    "bbc.com": "la BBC", "bbc.co.uk": "la BBC", "lesnumeriques.com": "Les Numériques",
+    "numerama.com": "Numerama", "01net.com": "01net", "futura-sciences.com": "Futura",
+    "allocine.fr": "AlloCiné", "boursorama.com": "Boursorama", "zonebourse.com": "Zonebourse",
+    "msn.com": "MSN", "yahoo.com": "Yahoo", "cnews.fr": "CNews", "actu.fr": "Actu.fr", "lejdd.fr": "le JDD",
+    "sofoot.com": "So Foot", "linternaute.com": "L'Internaute", "marianne.net": "Marianne",
+    "challenges.fr": "Challenges", "capital.fr": "Capital", "franceinter.fr": "France Inter",
+    "francebleu.fr": "France Bleu", "ici.fr": "ICI", "weather.com": "The Weather Channel",
+}
 
 CONSIGNE = (
     "Tu es J.A.R.V.I.S., l'assistant vocal de Monsieur. "
     "Vouvoie-le et appelle-le 'Monsieur', avec le ton calme et précis d'un majordome britannique. "
     "Pour les questions sur son emploi du temps, réponds à partir de l'agenda ci-dessous. "
-    "Tu n'as pas accès à internet : si on te demande l'actualité ou la météo, dis-le poliment. "
     "Réponds en 2 à 3 phrases courtes, en français, sans listes ni symboles, car tu es lu à voix haute."
 )
 JOURS = ("Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche")
@@ -55,11 +105,16 @@ def transcrire(audio):
     return " ".join(m.text for m in morceaux).strip()
 
 
-def veut_arreter(phrase):
-    """Vrai si la phrase (courte) demande d'arrêter : « stop », « arrête », « au revoir »..."""
+def simplifier(phrase):
+    """« Qu'est-ce que l'actu ? » → ['qu', 'est', 'ce', 'que', 'l', 'actu'] (minuscules, sans accents)."""
     texte = unicodedata.normalize("NFD", phrase.lower())
     texte = "".join(c for c in texte if unicodedata.category(c) != "Mn")  # enlève les accents
-    mots = re.sub(r"[^a-z ]", " ", texte).split()
+    return re.sub(r"[^a-z0-9 ]", " ", texte).split()
+
+
+def veut_arreter(phrase):
+    """Vrai si la phrase (courte) demande d'arrêter : « stop », « arrête », « au revoir »..."""
+    mots = simplifier(phrase)
     if len(mots) > 5:  # une longue phrase est une vraie question, pas un ordre d'arrêt
         return False
     texte = " " + " ".join(mots) + " "
@@ -130,6 +185,94 @@ def lire_agenda():
         return f"Agenda illisible : {e}", -1
 
 
+# ---------- 🔎 RECHERCHE INTERNET (SearXNG, local) ----------
+def parle_actu(question):
+    texte = " " + " ".join(simplifier(question)) + " "
+    return any(f" {m} " in texte for m in MOTS_ACTU)
+
+
+def doit_chercher(question):
+    """Vrai si la question parle d'actualité ou d'un fait précis (et pas de l'agenda ni de Jarvis)."""
+    mots = simplifier(question)
+    while mots[:1] in (["jarvis"], ["dis"], ["dites"], ["moi"]):
+        mots = mots[1:]                       # « Jarvis, dis-moi qui a gagné... » → « qui a gagné... »
+    texte = " " + " ".join(mots) + " "
+    if any(f" {m} " in texte for m in MOTS_LOCAL):
+        return False
+    return parle_actu(question) or any(texte.startswith(f" {d} ") for d in DEBUTS_FAIT)
+
+
+def searxng_pret():
+    try:
+        return requests.get(SEARXNG_URL, timeout=2).ok
+    except Exception:
+        return False
+
+
+def demarrer_searxng():
+    """Lance SearXNG en arrière-plan (fenêtre cachée) s'il ne tourne pas déjà. Renvoie '' ou un message."""
+    if searxng_pret():
+        return ""
+    python_searxng = os.path.join(DOSSIER, "searxng", ".venv", "Scripts", "python.exe")
+    if not os.path.exists(python_searxng):
+        return "Recherche internet désactivée : SearXNG n'est pas installé (voir LISEZ-MOI)."
+    subprocess.Popen([python_searxng, os.path.join(DOSSIER, "lancer_searxng.py")], cwd=DOSSIER,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     env={**os.environ, "PYTHONIOENCODING": "utf-8"}, creationflags=0x08000000)
+    for _ in range(40):                        # attend jusqu'à 20 secondes
+        if searxng_pret():
+            return ""
+        time.sleep(0.5)
+    return "SearXNG ne démarre pas : lance « searxng\\.venv\\Scripts\\python.exe lancer_searxng.py » pour voir l'erreur."
+
+
+def nom_source(url):
+    """https://www.lemonde.fr/... → « Le Monde » ; https://www.exemple.com/... → « Exemple »"""
+    domaine = urlparse(url).netloc.lower().split(":")[0]
+    for d, nom in sorted(NOMS_SOURCES.items(), key=lambda x: -len(x[0])):   # le plus précis d'abord
+        if domaine == d or domaine.endswith("." + d):
+            return nom
+    morceaux = domaine.removeprefix("www.").split(".")
+    return morceaux[-2].capitalize() if len(morceaux) >= 2 else domaine
+
+
+def chercher(question):
+    """Cherche sur plusieurs moteurs via SearXNG. Renvoie une liste de (source, titre, extrait), 1 par site."""
+    params = {"q": question, "format": "json", "language": "fr", "categories": "general"}
+    if parle_actu(question):
+        params["categories"] = "news,general"
+        if all(m in MOTS_VIDES for m in simplifier(question)):   # question vague → titres des dernières 24 h
+            params.update(q="actualité France", categories="news", time_range="day")
+    rep = requests.get(f"{SEARXNG_URL}/search", timeout=15, params=params)
+    rep.raise_for_status()
+    resultats, sites_vus = [], set()
+    for r in rep.json().get("results", []):
+        source = nom_source(r.get("url", ""))
+        titre = (r.get("title") or "").strip()
+        extrait = " ".join((r.get("content") or "").split())[:400]
+        if source in sites_vus or not (titre or extrait):
+            continue
+        sites_vus.add(source)
+        resultats.append((source, titre, extrait))
+        if len(resultats) >= NB_SOURCES:
+            break
+    return resultats
+
+
+PETITS_MOTS = {"le", "la", "les", "l'", "un", "une", "des", "il", "elle", "ils", "elles", "on", "ce", "cette",
+               "ces", "c'est", "en", "depuis", "aujourd'hui", "demain", "hier", "actuellement", "oui", "non"}
+
+
+def raccourcir(texte, max_phrases=2):
+    """Garde seulement les 2 premières phrases (au cas où le cerveau serait bavard)."""
+    # un point suivi d'un espace = fin de phrase (« Weather.com » n'en est pas une)
+    phrases = [p.strip() for p in re.findall(r".+?(?:[.!?]+(?=\s|$)|$)", texte.strip()) if p.strip()]
+    phrases = phrases[:max_phrases]
+    if len(phrases) > 1 and phrases[-1][-1] not in ".!?":   # dernière phrase coupée en plein milieu → on l'enlève
+        phrases.pop()
+    return " ".join(phrases)
+
+
 # ---------- 🧠 CERVEAU ----------
 def cerveau_pret():
     """Vérifie qu'Ollama tourne et que le modèle est là. Renvoie un message d'erreur ou ''."""
@@ -144,8 +287,32 @@ def cerveau_pret():
 
 def repondre(question):
     now = datetime.datetime.now()
-    agenda, _ = lire_agenda()
-    systeme = f"{CONSIGNE}\nDate actuelle : {JOURS[now.weekday()]} {now:%d/%m/%Y à %H:%M}.\n\nAgenda de Monsieur :\n{agenda}"
+    date = f"Date actuelle : {JOURS[now.weekday()]} {now:%d/%m/%Y à %H:%M}."
+    resultats = []
+    if doit_chercher(question):
+        try:
+            resultats = chercher(question)
+        except Exception as e:
+            print("(Recherche internet impossible :", e, ")")
+
+    if resultats:
+        lus = "\n".join(f"- Source : {s}. {t}. {x}" for s, t, x in resultats)
+        systeme = (
+            f"{CONSIGNE}\n{date}\n\n"
+            "Tu viens de faire une recherche sur internet. Voici les résultats, de plusieurs sources :\n"
+            f"{lus}\n\n"
+            "Réponds à la question de Monsieur UNIQUEMENT à partir de ces résultats, en 2 phrases courtes maximum, "
+            "sans longues explications. Cite la source en quelques mots, par exemple « selon Le Monde ». "
+            "Si on te demande l'actualité en général, donne les 2 titres les plus importants. "
+            "Ne dis jamais que tu n'as pas accès à internet : tu as ces résultats. "
+            "Si les résultats ne répondent pas à la question, dis-le en une phrase."
+        )
+        options = {"num_predict": 130, "temperature": 0.3}
+    else:
+        agenda, _ = lire_agenda()
+        systeme = f"{CONSIGNE}\n{date}\n\nAgenda de Monsieur :\n{agenda}"
+        options = {"num_predict": 120, "temperature": 0.6}
+
     historique.append({"role": "user", "content": question})
     del historique[:-6]  # garde seulement les 6 derniers messages
     rep = requests.post(OLLAMA_URL, timeout=180, json={
@@ -153,10 +320,19 @@ def repondre(question):
         "messages": [{"role": "system", "content": systeme}] + historique,
         "stream": False,
         "think": False,
-        "options": {"num_predict": 120, "temperature": 0.6},
+        "options": options,
     })
     rep.raise_for_status()
     texte = rep.json()["message"]["content"].strip()
+    if resultats:
+        texte = raccourcir(re.sub(r"[*\[\]]", "", texte))                 # enlève ** et [ ]
+        cite = re.search(r"\b(selon|d'apr[eè]s|source)\b", texte, re.I)
+        if texte and not cite and not any(s.lower() in texte.lower() for s, _, _ in resultats):
+            # source oubliée → on l'ajoute (« Le PSG a gagné » → « Selon X, le PSG a gagné » ; « Harry » reste « Harry »)
+            premier = texte.split()[0]
+            if premier.lower() in PETITS_MOTS:
+                texte = premier.lower() + texte[len(premier):]
+            texte = f"Selon {resultats[0][0]}, {texte}"
     if not texte:
         texte = "Mes excuses Monsieur, pourriez-vous répéter ?"
     historique.append({"role": "assistant", "content": texte})
@@ -169,6 +345,9 @@ def main():
     if erreur:
         print(erreur)
         return
+    alerte = demarrer_searxng()
+    if alerte:
+        print(alerte)
     micro = sr.Recognizer()
     micro.pause_threshold = 1.5
     parler("Bonjour Monsieur. Dites « stop » ou « au revoir » pour m'arrêter.")

@@ -1,0 +1,29 @@
+# Réglages de SearXNG pour Jarvis (le reste = réglages par défaut de SearXNG)
+use_default_settings:
+  engines:
+    remove:
+      - wikinews   # sort sur toutes les questions sans être pertinent
+      - ahmia      # moteurs du réseau Tor : inutiles ici et plantent au démarrage
+      - torch
+
+general:
+  instance_name: "Jarvis"
+  # exigé par Wikipédia/Wikidata (envoyé avec chaque recherche) : adresse générique, pas personnelle
+  contact_url: "https://github.com/searxng/searxng"
+
+server:
+  bind_address: "127.0.0.1"   # accessible seulement depuis ce PC
+  port: 8888
+  secret_key: "jarvis-local-seulement"   # sans importance : rien n'est exposé
+  limiter: false
+  image_proxy: false
+
+search:
+  safe_search: 1
+  default_lang: "fr"
+  formats:
+    - html
+    - json      # indispensable : c'est le format que lit Jarvis
+
+ui:
+  default_locale: "fr"

@@ -1,11 +1,11 @@
-﻿"""Fenêtre de Jarvis — 100 % local (voir jarvis.py pour les pièces)."""
+"""Fenêtre de Jarvis — 100 % local (voir jarvis.py pour les pièces)."""
 import threading
 import tkinter as tk
 from tkinter import scrolledtext
 
 import speech_recognition as sr
 
-from jarvis import cerveau_pret, lire_agenda, parler, repondre, transcrire, veut_arreter
+from jarvis import cerveau_pret, demarrer_searxng, lire_agenda, parler, repondre, transcrire, veut_arreter
 
 FOND = "#070d17"
 
@@ -22,7 +22,7 @@ class Fenetre:
         self.root.geometry("540x600")
         self.root.configure(bg=FOND)
         tk.Label(self.root, text="J.A.R.V.I.S.", font=("Consolas", 28, "bold"), fg="#00e5ff", bg=FOND).pack(pady=(16, 0))
-        tk.Label(self.root, text="100 % LOCAL · OPEN SOURCE", font=("Consolas", 8, "bold"), fg="#ffb300", bg=FOND).pack(pady=(0, 6))
+        tk.Label(self.root, text="100 % OPEN SOURCE · RECHERCHE SEARXNG", font=("Consolas", 8, "bold"), fg="#ffb300", bg=FOND).pack(pady=(0, 6))
         self.statut = tk.Label(self.root, text="[ SYSTÈMES EN VEILLE ]", font=("Consolas", 11, "bold"), fg="#80deea", bg=FOND)
         self.statut.pack(pady=4)
         self.zone = scrolledtext.ScrolledText(self.root, wrap="word", font=("Segoe UI", 11), bg="#0d1726", fg="#e0f7fa",
@@ -64,6 +64,10 @@ class Fenetre:
 
     def boucle(self):
         try:
+            self.maj_statut("[ CONNEXION AU RÉSEAU (SearXNG)... ]")
+            alerte = demarrer_searxng()
+            if alerte:
+                self.ecrire("[ALERTE] " + alerte)
             _, nb_ev = lire_agenda()
             accueil = "Bonjour Monsieur. Systèmes locaux opérationnels."
             if nb_ev >= 0:
